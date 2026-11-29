@@ -17,8 +17,9 @@
 ## Features
 
 - Browse, search, and filter movies and TV shows (data from TMDB).
-- Watch on the web through the official Vidcore embed player, themed for b!nje.
-- The Expo mobile app plays streams from Vidcore, Vidsu, Vidme, and Vidru with subtitles, quality select, and cast. Vidcore needs the optional [browser resolver](docs/vidcore-resolver.md).
+- Watch in a custom HLS player with subtitles, quality select, and auto-sync.
+- Play streams from Vidcore, Vidsu, Vidme, and Vidru. Vidcore needs the optional [browser resolver](docs/vidcore-resolver.md).
+- Cast with Google Cast and AirPlay.
 - English and French interfaces.
 - Expo mobile app for Android, Android TV, and iOS.
 
@@ -42,11 +43,19 @@ TV detail: season and episode counts alongside the same ratings, certification, 
 
 Search: fuzzy, year-aware results with All / Movies / TV Shows filters.
 
+![Player paused on Fight Club with controls shown](public/screenshots/player-desktop.jpg)
+
+Player: custom controls with seek, 10-second skips, volume, crop, picture-in-picture, fullscreen, and quality.
+
+![Player with the subtitles panel open](public/screenshots/player-subtitles-desktop.jpg)
+
+Subtitles: pick a track, change the delay, or auto-sync the file to the audio.
+
 ### Mobile web
 
-| Home | Movie | TV | Search |
-| --- | --- | --- | --- |
-| <img src="public/screenshots/home-mobile.jpg" alt="Home page on a phone viewport" width="180"> | <img src="public/screenshots/movie-mobile.jpg" alt="Movie detail page on a phone viewport" width="180"> | <img src="public/screenshots/tv-mobile.jpg" alt="TV show detail page on a phone viewport" width="180"> | <img src="public/screenshots/search-mobile.jpg" alt="Search results on a phone viewport" width="180"> |
+| Home | Movie | TV | Search | Player |
+| --- | --- | --- | --- | --- |
+| <img src="public/screenshots/home-mobile.jpg" alt="Home page on a phone viewport" width="180"> | <img src="public/screenshots/movie-mobile.jpg" alt="Movie detail page on a phone viewport" width="180"> | <img src="public/screenshots/tv-mobile.jpg" alt="TV show detail page on a phone viewport" width="180"> | <img src="public/screenshots/search-mobile.jpg" alt="Search results on a phone viewport" width="180"> | <img src="public/screenshots/player-mobile.jpg" alt="Player on a phone viewport" width="180"> |
 
 Posters, backdrops, and logos in these screenshots come from TMDB.
 
@@ -88,7 +97,7 @@ Only the production host may serve a public build.
 
 ## Privacy
 
-Watch history and the watchlist stay in your browser's `localStorage`. No tracking and no analytics.
+Watch history, the watchlist, and player settings stay in your browser's `localStorage`. No tracking and no analytics.
 
 ## License
 

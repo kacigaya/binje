@@ -5,11 +5,10 @@ import Link from "next/link";
 import { locale as getRootLocale } from "next/root-params";
 import { cache, Suspense } from "react";
 import { Calendar, Clock, Info } from "lucide-react";
-import VidcoreEmbed from "@/components/VidcoreEmbed";
+import Player from "@/components/Player";
 import PlayHistoryRecorder from "@/components/PlayHistoryRecorder";
 import { getMovieDetails, getMovieImages } from "@/lib/cached-tmdb";
 import { backdropUrl, logoUrl, parseTmdbId, pickLogo } from "@/lib/tmdb";
-import { vidcoreEmbedUrl } from "@/lib/vidcore-embed";
 import { isLocale, localizedHref, translate, type Locale } from "@/lib/i18n";
 import { WatchInfoLoading, WatchPlayerLoading } from "./loading";
 
@@ -167,9 +166,14 @@ async function WatchMoviePlayer({
       className="w-full max-w-7xl mx-auto px-0 sm:px-6 pb-6"
       data-testid="watch-movie-player"
     >
-      <VidcoreEmbed
-        src={vidcoreEmbedUrl({ type: "movie", id: movie.id, locale })}
-        title={movie.title}
+      <Player
+        tmdbId={movie.id}
+        title={movie.original_title}
+        originalLanguage={movie.original_language}
+        year={movie.release_date.slice(0, 4)}
+        imdbId={movie.imdb_id}
+        type="movie"
+        poster={backdropUrl(movie.backdrop_path, "w1280")}
       />
     </div>
   );

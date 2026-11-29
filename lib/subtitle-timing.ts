@@ -50,3 +50,7 @@ export function parseCues(text: string): Cue[] {
   }
   return cues.sort((a, b) => a.start - b.start);
 }
+
+export function applySync(time: number, sync: SubtitleSync) {
+  return time * sync.scale + sync.offset;
+}
