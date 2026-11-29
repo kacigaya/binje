@@ -13,6 +13,8 @@ test("movie watch page embeds the Vidcore player with the b!nje theme", async ({
   const frame = page.locator("iframe");
   await expect(frame).toBeVisible();
   await expect(frame).toHaveAttribute("title", "Jumanji: Welcome to the Jungle");
+  // Vidcore blocks known embedding domains by Referer; the embed must not send one.
+  await expect(frame).toHaveAttribute("referrerpolicy", "no-referrer");
 
   const url = new URL(await frame.getAttribute("src") ?? "");
   expect(url.origin).toBe("https://vidcore.io");
