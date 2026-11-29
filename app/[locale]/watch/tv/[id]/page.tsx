@@ -136,9 +136,6 @@ async function WatchTVPlayer({
         <TVPlayer
           showId={show.id}
           title={show.original_name}
-          originalLanguage={show.original_language}
-          year={show.first_air_date.slice(0, 4)}
-          imdbId={show.external_ids.imdb_id}
           season={season}
           episode={episode}
           seasons={seasons.map((item) => ({
@@ -147,7 +144,6 @@ async function WatchTVPlayer({
             episode_count: item.episode_count,
           }))}
           initialEpisodes={initialEpisodes}
-          poster={backdropUrl(show.backdrop_path, "w1280")}
           header={
             <h1
               className="text-2xl sm:text-3xl font-bold tracking-tight text-balance"

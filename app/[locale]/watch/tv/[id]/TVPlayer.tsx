@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { useState, useEffect, type MouseEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Image from "@/components/TmdbImage";
 import Link from "next/link";
@@ -9,10 +9,11 @@ import { ChevronLeftIcon } from "@/components/ui/chevron-left";
 import { ChevronRightIcon } from "@/components/ui/chevron-right";
 import { useAnimatedIcon } from "@/lib/use-animated-icon";
 import { Select } from "@/components/ui/select";
-import Player from "@/components/Player";
+import VidcoreEmbed from "@/components/VidcoreEmbed";
 import ScrollArrows from "@/components/ScrollArrows";
 import { Button } from "@/components/ui/button";
 import { useHorizontalScroll } from "@/lib/use-horizontal-scroll";
+import { vidcoreEmbedUrl } from "@/lib/vidcore-embed";
 import { stillUrl } from "@/lib/tmdb";
 import type { Episode } from "@/types/tmdb";
 import { formatRating, localizedHref } from "@/lib/i18n";
@@ -27,26 +28,18 @@ interface SeasonInfo {
 export default function TVPlayer({
   showId,
   title,
-  originalLanguage,
-  year,
-  imdbId,
   season: initialSeason,
   episode: initialEpisode,
   seasons,
   initialEpisodes,
-  poster,
   header,
 }: {
   showId: number;
   title: string;
-  originalLanguage: string;
-  year: string;
-  imdbId: string | null;
   season: number;
   episode: number;
   seasons: SeasonInfo[];
   initialEpisodes: Episode[];
-  poster: string | null;
   /** Rendered between the player and the episode controls. */
   header?: ReactNode;
 }) {
@@ -139,36 +132,21 @@ export default function TVPlayer({
     episode < maxEpisodes ||
     seasons.some((s) => s.season_number === season + 1);
 
-  // The episode after this one, for the player's Next button and Up next card.
-  const nextInSeason = episode < maxEpisodes;
-  const nextItem = nextInSeason && !loading ? episodes?.find((item) => item.episode_number === episode + 1) : undefined;
-  const upNext = hasNext
-    ? {
-        label: [nextInSeason ? `S${season}:E${episode + 1}` : `S${season + 1}:E1`, nextItem?.name].filter(Boolean).join(" · "),
-        still: stillUrl(nextItem?.still_path ?? null, "w300"),
-        onPlay: nextEpisode,
-      }
-    : null;
+  const seasonSelect = (
+    <Select
+      ariaLabel={t("Season")}
+      value={season}
+      onValueChange={(value) => navigate(value, 1)}
+      items={seasons.map((s) => ({
+        value: s.season_number,
+        label: s.name,
+      }))}
+      className="h-10 rounded-full border border-white/15 bg-white/5 px-4 text-sm font-medium text-foreground transition-colors hover:bg-white/10 focus-visible:border-accent-red/50 focus-visible:ring-accent-red/30"
+    />
+  );
 
-  /** The season picker. Inside the player, its popup renders in the player so it shows in fullscreen. */
-  function seasonSelect(container?: RefObject<HTMLDivElement | null>) {
-    return (
-      <Select
-        ariaLabel={t("Season")}
-        container={container}
-        value={season}
-        onValueChange={(value) => navigate(value, 1)}
-        items={seasons.map((s) => ({
-          value: s.season_number,
-          label: s.name,
-        }))}
-        className="h-10 rounded-full border border-white/15 bg-white/5 px-4 text-sm font-medium text-foreground transition-colors hover:bg-white/10 focus-visible:border-accent-red/50 focus-visible:ring-accent-red/30"
-      />
-    );
-  }
-
-  /** The episode cards with their loading, error and empty states. `wrap` lays the cards out for the page or the player panel. */
-  function episodeList(wrap: (cards: ReactNode) => ReactNode) {
+  /** The episode cards with their loading, error and empty states. */
+  function episodeList() {
     if (loading) {
       return (
         <div className="flex gap-4 overflow-x-auto scrollbar-hide pt-1 pl-1 pb-2">
@@ -198,93 +176,93 @@ export default function TVPlayer({
     if (episodes.length === 0) {
       return <p className="text-sm text-muted-foreground">{t("No episode previews available.")}</p>;
     }
-    return wrap(
+    return (
       <>
-              {episodes.map((ep) => {
-              // Let Next resize the original so cards stay sharp on high-density screens.
-              const still = stillUrl(ep.still_path);
-              const isActive = ep.episode_number === episode;
-              // Unrated episodes report 0, which would read as a bad score.
-              const rating =
-                ep.vote_average > 0 ? formatRating(locale, ep.vote_average) : null;
-              return (
-                <Link
-                  key={ep.id}
-                  href={episodeHref(season, ep.episode_number)}
-                  onClick={(event) => selectEpisode(event, ep.episode_number)}
-                  aria-current={isActive ? "true" : undefined}
-                  className={`group relative w-72 sm:w-80 shrink-0 text-left aspect-video rounded-2xl overflow-hidden ring-1 transition-[box-shadow] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-red ${
-                    isActive
-                      ? "ring-2 ring-white"
-                      : "ring-white/10 hover:ring-white/30"
-                  }`}
-                >
-                  {still ? (
-                    <Image
-                      src={still}
-                      alt={ep.name}
-                      fill
-                      loading="lazy"
-                      className="object-cover transition duration-200 group-hover:scale-105 group-hover:blur-sm motion-reduce:transition-none"
-                      sizes="(max-width: 640px) 288px, 320px"
-                    />
-                  ) : (
-                    <div className="flex h-full items-center justify-center bg-card text-muted-foreground text-xs">
-                      {t("No preview")}
-                    </div>
-                  )}
+        {episodes.map((ep) => {
+          // Let Next resize the original so cards stay sharp on high-density screens.
+          const still = stillUrl(ep.still_path);
+          const isActive = ep.episode_number === episode;
+          // Unrated episodes report 0, which would read as a bad score.
+          const rating =
+            ep.vote_average > 0 ? formatRating(locale, ep.vote_average) : null;
+          return (
+            <Link
+              key={ep.id}
+              href={episodeHref(season, ep.episode_number)}
+              onClick={(event) => selectEpisode(event, ep.episode_number)}
+              aria-current={isActive ? "true" : undefined}
+              className={`group relative w-72 sm:w-80 shrink-0 text-left aspect-video rounded-2xl overflow-hidden ring-1 transition-[box-shadow] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-red ${
+                isActive
+                  ? "ring-2 ring-white"
+                  : "ring-white/10 hover:ring-white/30"
+              }`}
+            >
+              {still ? (
+                <Image
+                  src={still}
+                  alt={ep.name}
+                  fill
+                  loading="lazy"
+                  className="object-cover transition duration-200 group-hover:scale-105 group-hover:blur-sm motion-reduce:transition-none"
+                  sizes="(max-width: 640px) 288px, 320px"
+                />
+              ) : (
+                <div className="flex h-full items-center justify-center bg-card text-muted-foreground text-xs">
+                  {t("No preview")}
+                </div>
+              )}
 
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/40 to-transparent transition-opacity group-hover:opacity-0" />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/40 to-transparent transition-opacity group-hover:opacity-0" />
 
-                  <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                    <Play className="size-9 text-white fill-white" />
-                  </div>
+              <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                <Play className="size-9 text-white fill-white" />
+              </div>
 
-                  <div className="absolute inset-x-0 bottom-0 p-3.5 space-y-1 transition-opacity group-hover:opacity-0">
-                    <p className="text-sm font-semibold leading-snug text-white line-clamp-2">
-                      {isActive && (
-                        <span className="mr-1.5 inline-block translate-y-[-1px] rounded bg-accent-red px-1.5 py-0.5 text-xs font-semibold align-middle">
-                          {t("Watching")}
-                        </span>
-                      )}
-                      {ep.episode_number}. {ep.name}
-                    </p>
-                    {rating || ep.runtime ? (
-                      <div className="flex items-center gap-3 text-[11px] text-white/60 tabular-nums">
-                        {rating && (
-                          <span className="flex items-center gap-1 font-semibold text-white">
-                            <Image
-                              src="/tmdb.svg"
-                              alt="TMDB"
-                              width={28}
-                              height={12}
-                              className="h-3 w-auto shrink-0"
-                            />
-                            {rating}
-                          </span>
-                        )}
-                        {ep.runtime ? (
-                          <span className="flex items-center gap-1">
-                            <Clock aria-hidden="true" className="size-3" />
-                            {ep.runtime}m
-                          </span>
-                        ) : null}
-                      </div>
-                    ) : null}
-                    {ep.overview ? (
-                      <p className="text-[11px] leading-snug text-white/50 line-clamp-2">
-                        {ep.overview}
-                      </p>
-                    ) : null}
-                  </div>
-
+              <div className="absolute inset-x-0 bottom-0 p-3.5 space-y-1 transition-opacity group-hover:opacity-0">
+                <p className="text-sm font-semibold leading-snug text-white line-clamp-2">
                   {isActive && (
-                    <span className="absolute inset-x-0 bottom-0 h-1 bg-accent-red transition-opacity group-hover:opacity-0" />
+                    <span className="mr-1.5 inline-block translate-y-[-1px] rounded bg-accent-red px-1.5 py-0.5 text-xs font-semibold align-middle">
+                      {t("Watching")}
+                    </span>
                   )}
-                </Link>
-              );
-              })}
-      </>,
+                  {ep.episode_number}. {ep.name}
+                </p>
+                {rating || ep.runtime ? (
+                  <div className="flex items-center gap-3 text-[11px] text-white/60 tabular-nums">
+                    {rating && (
+                      <span className="flex items-center gap-1 font-semibold text-white">
+                        <Image
+                          src="/tmdb.svg"
+                          alt="TMDB"
+                          width={28}
+                          height={12}
+                          className="h-3 w-auto shrink-0"
+                        />
+                        {rating}
+                      </span>
+                    )}
+                    {ep.runtime ? (
+                      <span className="flex items-center gap-1">
+                        <Clock aria-hidden="true" className="size-3" />
+                        {ep.runtime}m
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+                {ep.overview ? (
+                  <p className="text-[11px] leading-snug text-white/50 line-clamp-2">
+                    {ep.overview}
+                  </p>
+                ) : null}
+              </div>
+
+              {isActive && (
+                <span className="absolute inset-x-0 bottom-0 h-1 bg-accent-red transition-opacity group-hover:opacity-0" />
+              )}
+            </Link>
+          );
+        })}
+      </>
     );
   }
 
@@ -293,23 +271,9 @@ export default function TVPlayer({
 
   return (
     <div className="space-y-4">
-      <Player
-        tmdbId={showId}
+      <VidcoreEmbed
+        src={vidcoreEmbedUrl({ type: "tv", id: showId, season, episode, locale })}
         title={title}
-        originalLanguage={originalLanguage}
-        year={year}
-        imdbId={imdbId}
-        type="tv"
-        season={season}
-        episode={episode}
-        poster={poster}
-        nextEpisode={upNext}
-        episodes={(container) => (
-          <div className="space-y-3">
-            {seasonSelect(container)}
-            {episodeList((cards) => <div className="flex gap-4 overflow-x-auto scrollbar-hide pt-1 pl-1 pb-2">{cards}</div>)}
-          </div>
-        )}
       />
 
       {header && <div className="px-4 sm:px-0">{header}</div>}
@@ -319,7 +283,7 @@ export default function TVPlayer({
           <span className="text-sm font-medium text-muted-foreground">
             {t("Season")}
           </span>
-          {seasonSelect()}
+          {seasonSelect}
         </div>
 
         <div className="flex min-w-0 items-center sm:border-l sm:border-white/10 sm:pl-4">
@@ -372,25 +336,23 @@ export default function TVPlayer({
           {t("Episodes")}
         </h2>
 
-        {episodeList((cards) => (
-          <div className="group/scroll relative">
-            <ScrollArrows
-              canScrollLeft={canScrollLeft}
-              canScrollRight={canScrollRight}
-              scroll={scrollEpisodes}
-            />
+        <div className="group/scroll relative">
+          <ScrollArrows
+            canScrollLeft={canScrollLeft}
+            canScrollRight={canScrollRight}
+            scroll={scrollEpisodes}
+          />
 
-            <div
-              ref={scrollRef}
-              tabIndex={0}
-              role="group"
-              aria-label={t("Episodes")}
-              className="flex gap-4 overflow-x-auto scrollbar-hide pt-1 pl-1 pb-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-red/50"
-            >
-              {cards}
-            </div>
+          <div
+            ref={scrollRef}
+            tabIndex={0}
+            role="group"
+            aria-label={t("Episodes")}
+            className="flex gap-4 overflow-x-auto scrollbar-hide pt-1 pl-1 pb-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-red/50"
+          >
+            {episodeList()}
           </div>
-        ))}
+        </div>
       </div>
     </div>
   );
