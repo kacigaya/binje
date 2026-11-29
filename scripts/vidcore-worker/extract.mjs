@@ -395,7 +395,30 @@ export async function* candidates(type, id, season, episode, signal) {
                     render();
             }, 0);
         });
-        const JSX = { jsx: () => null, jsxs: () => null, Fragment: "f" };
+        let jsxDepth = 0;
+        const renderElement = (tag, props) => {
+            if (typeof tag === "function" && jsxDepth < 30) {
+                jsxDepth++;
+                try {
+                    tag(props ?? {});
+                }
+                catch { }
+                jsxDepth--;
+            }
+            else if (typeof tag === "string" && props && props.ref) {
+                try {
+                    const el = win.document.createElement(tag);
+                    if (typeof props.ref === "function")
+                        props.ref(el);
+                    else if (typeof props.ref === "object")
+                        props.ref.current = el;
+                }
+                catch { }
+            }
+            return null;
+        };
+        const JSX = { jsx: renderElement, jsxs: renderElement, Fragment: "f" };
+        R.createElement = renderElement;
         const nav = {
             useRouter: () => ({ push() { }, replace() { }, prefetch() { }, back() { }, refresh() { } }),
             useSearchParams: () => new URLSearchParams(""),
@@ -482,17 +505,20 @@ export async function* candidates(type, id, season, episode, signal) {
         const sh = serversHook();
         if (!sh)
             return;
-        video = win.document.createElement("video");
-        win.document.body.appendChild(video);
-        if (videoRefs.size) {
-            for (const ref of videoRefs)
-                ref.current ??= video;
-        }
-        else {
-            videoHookIndexes = refHooksForVideo(st.hooks);
-            for (const i of videoHookIndexes)
-                if (st.hooks[i])
-                    st.hooks[i].current = video;
+        const hasRenderedVideo = () => st.hooks.some((h) => h && h.current && h.current.tagName === "VIDEO");
+        if (videoRefs.size || !hasRenderedVideo()) {
+            video = win.document.createElement("video");
+            win.document.body.appendChild(video);
+            if (videoRefs.size) {
+                for (const ref of videoRefs)
+                    ref.current ??= video;
+            }
+            else {
+                videoHookIndexes = refHooksForVideo(st.hooks);
+                for (const i of videoHookIndexes)
+                    if (st.hooks[i])
+                        st.hooks[i].current = video;
+            }
         }
         const seen = new Set();
         const delivered = new Set();
