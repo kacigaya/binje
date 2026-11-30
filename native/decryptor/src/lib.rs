@@ -220,6 +220,7 @@ struct PendingRun {
 
 struct State {
     semaphore: Arc<Semaphore>,
+    queue_slots: Arc<Semaphore>,
     runtime: engine_impl::Runtime,
     modules: Mutex<ModuleCache>,
     inflight: Mutex<HashMap<u64, PendingRun>>,
@@ -280,7 +281,8 @@ pub fn configure(options: Option<DecryptorOptions>) -> Result<()> {
     let limits = ExecLimits { deadline_ms, fuel, memory_mib };
     let runtime = engine_impl::new_runtime(deadline_ms, &limits).map_err(napi_error)?;
     let state = State {
-        semaphore: Arc::new(Semaphore::new(threads + queue)),
+        semaphore: Arc::new(Semaphore::new(threads)),
+        queue_slots: Arc::new(Semaphore::new(queue)),
         runtime,
         modules: Mutex::new(ModuleCache {
             entries: HashMap::new(),
@@ -413,11 +415,16 @@ pub async fn decrypt(module_id: u32, input: Buffer, nonce_bytes: u32) -> Result<
 }
 
 async fn run_execution(state: &'static State, module_id: u32, input: Vec<u8>, nonce_bytes: usize) -> RunResult {
-    let permit = Arc::clone(&state.semaphore)
+    let slot = Arc::clone(&state.queue_slots)
         .try_acquire_owned()
         .map_err(|_| "Decrypt queue is full.".to_string())?;
+    let permit = Arc::clone(&state.semaphore)
+        .acquire_owned()
+        .await
+        .map_err(|_| "Execution task failed.".to_string())?;
+    drop(slot);
     let compiled = {
-        let mut cache = lock(&state.modules);
+        let cache = lock(&state.modules);
         cache.entries.get(&module_id).cloned()
     };
     let compiled = match compiled {

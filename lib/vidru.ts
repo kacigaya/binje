@@ -41,7 +41,7 @@ function configureNativeDecryptor() {
     queue: envNumber("BINJE_DECRYPTOR_QUEUE", 100),
     deadlineMs: envNumber("BINJE_DECRYPTOR_DEADLINE_MS", 2000),
     memoryMiB: 16,
-    modules: 4,
+    modules: 8,
   });
   nativeConfigured = true;
 }
@@ -256,6 +256,21 @@ export function decryptStreamUrls(decryptor: Decryptor, encrypted: string): Prom
   });
 }
 
+// The native module cache can evict a handle the JS cache still holds after a
+// rotation wave; drop the stale handle and retry once with a fresh compile.
+async function decryptWithRetry(payload: { encrypted: string; wasmUrl: string; window: string }): Promise<string[]> {
+  const handle = await decryptor(payload.wasmUrl, payload.window);
+  try {
+    return await decryptStreamUrls(handle, payload.encrypted);
+  } catch (error) {
+    if ("native" in handle && error instanceof Error && error.message.includes("Unknown WebAssembly module.")) {
+      decryptors.delete(payload.window);
+      return decryptStreamUrls(await decryptor(payload.wasmUrl, payload.window), payload.encrypted);
+    }
+    throw error;
+  }
+}
+
 // Answered as plain text or JSON; the token is a JWT bound to this server's IP.
 export function parseHostToken(body: string): string | undefined {
   let token = body.trim();
@@ -317,7 +332,7 @@ async function streamUrls({ type, id, season, episode }: ResolveParams) {
   const urls =
     "urls" in payload
       ? payload.urls
-      : await decryptStreamUrls(await decryptor(payload.wasmUrl, payload.window), payload.encrypted);
+      : await decryptWithRetry(payload);
   // The stream CDNs refuse any Origin but the player host's.
   return { urls, referer: host };
 }
