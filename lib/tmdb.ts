@@ -30,6 +30,7 @@ async function tmdbFetch<T>(
   const separator = endpoint.includes("?") ? "&" : "?";
   const res = await fetch(
     `${BASE_URL}${endpoint}${separator}api_key=${API_KEY}&language=${locale === "fr" ? "fr-FR" : "en-US"}`,
+    { signal: AbortSignal.timeout(10_000) },
   );
   if (!res.ok) throw new Error(`TMDB API error: ${res.status}`);
   return res.json();

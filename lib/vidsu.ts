@@ -14,7 +14,7 @@ import { createTtlCache } from "@/lib/ttl-cache";
 // The "Vidsu" server (player-4aq.pages.dev) merges three stream APIs keyed by TMDB id.
 // Its fourth API, Molvin, is switched off in the player itself.
 const PLAYER = "https://player-4aq.pages.dev/";
-const cache = createTtlCache<ResolvedStream>(10 * 60 * 1000);
+const cache = createTtlCache<ResolvedStream>(10 * 60 * 1000, 500, 30_000);
 
 // Vidrock puts the Referer its CDN needs into the proxy link beside each original URL.
 export function vidrockCandidates(body: unknown): StreamCandidate[] {

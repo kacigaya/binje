@@ -116,7 +116,7 @@ async function extract(params: ResolveParams): Promise<ResolvedStream> {
 }
 
 // Signed hoster URLs expire. Share hoster walks for five minutes.
-const cache = createTtlCache<ResolvedStream>(5 * 60 * 1000);
+const cache = createTtlCache<ResolvedStream>(5 * 60 * 1000, 500, 30_000);
 
 export function resolveFrembedStream(params: ResolveParams): Promise<ResolvedStream> {
   return cache.get(resolveKey({ ...params, audio: "vf" }), () => extract(params));

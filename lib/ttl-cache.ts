@@ -1,5 +1,7 @@
 // Concurrent callers for a key share one upstream request.
 // Cache state is per instance and lost on restart.
+// A failed load is served for failureTtlMs so a dead provider is not
+// re-attacked by every request while it is down.
 type Entry<T> = { value: Promise<T>; expiresAt: number };
 
 type TtlCache<T> = {
@@ -8,7 +10,7 @@ type TtlCache<T> = {
   delete(key: string): void;
 };
 
-export function createTtlCache<T>(ttlMs: number, maxEntries = 500): TtlCache<T> {
+export function createTtlCache<T>(ttlMs: number, maxEntries = 500, failureTtlMs = 0): TtlCache<T> {
   const entries = new Map<string, Entry<T>>();
 
   function prune(now: number) {
@@ -27,9 +29,11 @@ export function createTtlCache<T>(ttlMs: number, maxEntries = 500): TtlCache<T> 
       if (hit && now < hit.expiresAt) return hit.value;
 
       const value = load();
-      // A rejected lookup must not be served for the rest of the window.
+      // A failed lookup fails fast for the failure window instead of retrying
+      // the whole upstream chain on every request.
       value.catch(() => {
-        if (entries.get(key)?.value === value) entries.delete(key);
+        const entry = entries.get(key);
+        if (entry?.value === value) entry.expiresAt = Math.min(entry.expiresAt, Date.now() + failureTtlMs);
       });
       if (entries.size >= maxEntries) prune(now);
       entries.set(key, { value, expiresAt: now + ttlMs });

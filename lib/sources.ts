@@ -22,9 +22,10 @@ const RESOLVERS: Record<PlaybackSource, (params: ResolveParams) => Promise<Resol
 
 // Drop sources past this deadline so the availability route stays within maxDuration.
 const PROBE_DEADLINE_MS = 15_000;
+const FAILURE_TTL_MS = 30_000;
 const PREFERRED_SOURCE_HEAD_START_MS = 2_000;
 const AVAILABILITY_TTL_MS = 2 * 60 * 1000;
-const availabilityCache = createTtlCache<PlaybackSource[]>(AVAILABILITY_TTL_MS);
+const availabilityCache = createTtlCache<PlaybackSource[]>(AVAILABILITY_TTL_MS, 500, FAILURE_TTL_MS);
 const [preferredSource] = PLAYBACK_SOURCES;
 
 // Register streams and subtitle tracks with the Referer their hosts need.

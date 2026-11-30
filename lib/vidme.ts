@@ -30,7 +30,7 @@ const SERVERS = [
   "pluto",
   "helios",
 ] as const;
-const cache = createTtlCache<ResolvedStream>(10 * 60 * 1000);
+const cache = createTtlCache<ResolvedStream>(10 * 60 * 1000, 500, 30_000);
 
 // The token sits in the page's React Server Components payload, where quotes are escaped.
 export function pageToken(html: string): string | undefined {

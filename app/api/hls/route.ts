@@ -13,7 +13,12 @@ const FETCH_TIMEOUT_MS = 12000;
 const SEGMENT_CACHE_CONTROL = "public, max-age=3600, immutable";
 const PLAYLIST_CACHE_CONTROL = "public, max-age=30";
 // Sniff bounded text/image bodies for disguised segments or playlists; stream larger bodies through.
+// Only the first mebibyte is inspected; materialized playlists, subtitles and PNG containers
+// stay bounded by the hard cap below.
+const SNIFF_PREFIX_BYTES = 1024 * 1024;
 const MAX_SNIFF_BYTES = 32 * 1024 * 1024;
+// A streamed upstream must keep producing or the proxy aborts it.
+const STREAM_STALL_MS = 20_000;
 // Feature-length SRT files are a few hundred KB.
 const MAX_SUBTITLE_BYTES = 4 * 1024 * 1024;
 
@@ -104,8 +109,104 @@ async function readBytes(response: Response, limit: number): Promise<Uint8Array<
   }
 }
 
-function getCastCorsHeaders(request: NextRequest, castToken: string | null) {
-  const target = getTargetUrl(request.nextUrl.searchParams.get("url"));
+type SniffedBody = {
+  bytes: Uint8Array<ArrayBuffer>;
+  done: boolean;
+  reader: ReadableStreamDefaultReader<Uint8Array> | null;
+};
+
+// Read up to limit bytes while keeping the reader open for the streamed remainder.
+async function readPrefix(response: Response, limit: number): Promise<SniffedBody | null> {
+  const body = response.body;
+  if (!body) return { bytes: new Uint8Array(), done: true, reader: null };
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return { bytes: concatenate(chunks, size), done: true, reader };
+      chunks.push(value);
+      size += value.byteLength;
+      if (size >= limit) return { bytes: concatenate(chunks, size), done: false, reader };
+    }
+  } catch {
+    await reader.cancel().catch(() => {});
+    return null;
+  }
+}
+
+// Drain the remainder of a partly read body, bounded by limit.
+async function readRest(reader: ReadableStreamDefaultReader<Uint8Array>, limit: number): Promise<Uint8Array<ArrayBuffer> | null> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return concatenate(chunks, size);
+}
+
+function concatenate(chunks: Uint8Array[], size: number): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+// Serve the sniffed prefix and stream the upstream remainder without further buffering.
+// The shared abort controller stops a stalled upstream; the client signal stops abandoned ones.
+function replayAndStream(
+  controller: AbortController,
+  prefix: Uint8Array,
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+): ReadableStream<Uint8Array> {
+  let stallTimer: ReturnType<typeof setTimeout> | undefined;
+  const armStallTimer = () => {
+    clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => controller.abort(), STREAM_STALL_MS);
+  };
+  return new ReadableStream<Uint8Array>({
+    start(stream) {
+      stream.enqueue(prefix);
+    },
+    async pull(stream) {
+      armStallTimer();
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          clearTimeout(stallTimer);
+          stream.close();
+          return;
+        }
+        stream.enqueue(value);
+      } catch (error) {
+        clearTimeout(stallTimer);
+        stream.error(error);
+      }
+    },
+    cancel() {
+      clearTimeout(stallTimer);
+      controller.abort();
+      void reader.cancel().catch(() => {});
+    },
+  });
+}
+
+function getCastCorsHeaders(request: NextRequest, castToken: string | null) {  const target = getTargetUrl(request.nextUrl.searchParams.get("url"));
   if (!target || !castToken || !isValidCastToken(castToken, request.nextUrl.host, target.host)) return null;
   const origin = request.headers.get("origin");
   if (!origin) return new Headers();
@@ -176,6 +277,9 @@ export async function GET(request: NextRequest) {
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  // Viewer disconnects (seek, stop, tab close) propagate upstream so orphaned segment
+  // fetches stop instead of counting against CDN limits for this host.
+  const fetchSignal = AbortSignal.any([request.signal, controller.signal]);
 
   let response: Response;
   let finalUrl: URL;
@@ -183,7 +287,7 @@ export async function GET(request: NextRequest) {
     ({ response, finalUrl } = await safeFetch(targetUrl, {
       cache: "no-store",
       headers,
-      signal: controller.signal,
+      signal: fetchSignal,
     }));
   } catch {
     return proxyError("Upstream request failed.", 502, responseHeaders);
@@ -235,46 +339,99 @@ export async function GET(request: NextRequest) {
     contentLength <= MAX_SNIFF_BYTES &&
     (expectsPlaylist || !contentType || contentType === "application/octet-stream" || /^(?:text|image)\/|javascript|json/i.test(contentType));
   if (sniff) {
-    const bytes = await readBytes(response, MAX_SNIFF_BYTES);
-    if (!bytes) {
+    const sniffed = await readPrefix(response, SNIFF_PREFIX_BYTES);
+    if (!sniffed) {
       return proxyError("Upstream request failed.", 502, responseHeaders);
     }
-    const text = new TextDecoder().decode(bytes.subarray(0, 512)).replace(/^\uFEFF/, "").trimStart();
+    const text = new TextDecoder().decode(sniffed.bytes.subarray(0, 512)).replace(/^\uFEFF/, "").trimStart();
+
     if (text.startsWith("#EXTM3U")) {
+      let whole = sniffed.bytes;
+      if (!sniffed.done) {
+        const rest = sniffed.reader && await readRest(sniffed.reader, MAX_SNIFF_BYTES - sniffed.bytes.byteLength);
+        if (!rest) {
+          return proxyError("Upstream request failed.", 502, responseHeaders);
+        }
+        whole = concatenate([sniffed.bytes, rest], sniffed.bytes.byteLength + rest.byteLength);
+      }
       responseHeaders.set("content-type", "application/vnd.apple.mpegurl");
       responseHeaders.set("cache-control", castToken ? "no-store" : PLAYLIST_CACHE_CONTROL);
       responseHeaders.delete("content-length");
-      const playlist = new TextDecoder().decode(bytes);
       try {
         return new NextResponse(
-          rewritePlaylist(playlist, finalUrl, request.nextUrl.href, castToken, referer),
+          rewritePlaylist(new TextDecoder().decode(whole), finalUrl, request.nextUrl.href, castToken, referer),
           { status: response.status, headers: responseHeaders },
         );
       } catch {
         return proxyError("Invalid upstream playlist.", 502, responseHeaders);
       }
     }
-    const segment = unwrapTransportStream(bytes);
+
+    const pngContainer = sniffed.bytes[0] === 0x89 && sniffed.bytes[1] === 0x50;
+
+    if (sniffed.done || pngContainer) {
+      let whole = sniffed.bytes;
+      if (!sniffed.done) {
+        const rest = sniffed.reader && await readRest(sniffed.reader, MAX_SNIFF_BYTES - sniffed.bytes.byteLength);
+        if (!rest) {
+          return proxyError("Upstream request failed.", 502, responseHeaders);
+        }
+        whole = concatenate([sniffed.bytes, rest], sniffed.bytes.byteLength + rest.byteLength);
+      }
+      const segment = unwrapTransportStream(whole);
+      if (segment) {
+        responseHeaders.set("content-type", "video/mp2t");
+        responseHeaders.set("content-length", String(segment.byteLength));
+        responseHeaders.set("cache-control", castToken ? "no-store" : SEGMENT_CACHE_CONTROL);
+        return new NextResponse(segment, { status: response.status, headers: responseHeaders });
+      }
+      if (!contentType && /^WEBVTT(?:\s|$)/.test(text)) {
+        responseHeaders.set("content-type", "text/vtt");
+        responseHeaders.delete("content-length");
+        responseHeaders.set("cache-control", castToken ? "no-store" : SEGMENT_CACHE_CONTROL);
+        return new NextResponse(whole, { status: response.status, headers: responseHeaders });
+      }
+      // Never serve an upstream HTML page from this origin.
+      if (expectsPlaylist || !allowedMedia || /^(?:<!doctype\b|<!--|<\?xml\b|<(?:html|head|body|script|iframe|svg)\b)/i.test(text)) {
+        return proxyError("Invalid upstream media.", 502, responseHeaders);
+      }
+      responseHeaders.set("cache-control", castToken ? "no-store" : SEGMENT_CACHE_CONTROL);
+      return new NextResponse(whole, { status: response.status, headers: responseHeaders });
+    }
+
+    const segment = unwrapTransportStream(sniffed.bytes);
     if (segment) {
       responseHeaders.set("content-type", "video/mp2t");
-      responseHeaders.set("content-length", String(segment.byteLength));
+      if (segment.byteOffset > 0) responseHeaders.delete("content-length");
       responseHeaders.set("cache-control", castToken ? "no-store" : SEGMENT_CACHE_CONTROL);
-      return new NextResponse(segment, {
-        status: response.status,
-        headers: responseHeaders,
-      });
+      return new NextResponse(
+        replayAndStream(controller, segment, sniffed.reader ?? response.body!.getReader()),
+        { status: response.status, headers: responseHeaders },
+      );
     }
     if (!contentType && /^WEBVTT(?:\s|$)/.test(text)) {
+      const rest = sniffed.reader && await readRest(sniffed.reader, MAX_SNIFF_BYTES - sniffed.bytes.byteLength);
+      if (!rest) {
+        return proxyError("Upstream request failed.", 502, responseHeaders);
+      }
       responseHeaders.set("content-type", "text/vtt");
+      responseHeaders.delete("content-length");
       responseHeaders.set("cache-control", castToken ? "no-store" : SEGMENT_CACHE_CONTROL);
-      return new NextResponse(bytes, { status: response.status, headers: responseHeaders });
+      return new NextResponse(
+        concatenate([sniffed.bytes, rest], sniffed.bytes.byteLength + rest.byteLength),
+        { status: response.status, headers: responseHeaders },
+      );
     }
     // Never serve an upstream HTML page from this origin.
     if (expectsPlaylist || !allowedMedia || /^(?:<!doctype\b|<!--|<\?xml\b|<(?:html|head|body|script|iframe|svg)\b)/i.test(text)) {
+      await sniffed.reader?.cancel().catch(() => {});
       return proxyError("Invalid upstream media.", 502, responseHeaders);
     }
     responseHeaders.set("cache-control", castToken ? "no-store" : SEGMENT_CACHE_CONTROL);
-    return new NextResponse(bytes, { status: response.status, headers: responseHeaders });
+    return new NextResponse(
+      replayAndStream(controller, sniffed.bytes, sniffed.reader ?? response.body!.getReader()),
+      { status: response.status, headers: responseHeaders },
+    );
   }
 
   if (!allowedMedia) {
@@ -287,7 +444,11 @@ export async function GET(request: NextRequest) {
     responseHeaders.set("cache-control", castToken ? "no-store" : SEGMENT_CACHE_CONTROL);
   }
 
-  return new NextResponse(response.body, {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    return new NextResponse(null, { status: response.status, headers: responseHeaders });
+  }
+  return new NextResponse(replayAndStream(controller, new Uint8Array(0), reader), {
     status: response.status,
     headers: responseHeaders,
   });

@@ -45,6 +45,14 @@ export function getTargetUrl(value: string | null) {
   }
 }
 
+// Load tests replay provider chains from a local fixture; exempt exactly one
+// host:port, only when the benchmark opts in through the environment.
+const TEST_UPSTREAM = process.env.BINJE_TEST_UPSTREAM ?? "";
+
+function isExemptUpstream(url: URL) {
+  return TEST_UPSTREAM !== "" && url.host === TEST_UPSTREAM;
+}
+
 function isBlockedIPv4(ip: string) {
   const parts = ip.split(".").map(Number);
   if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) return true;
@@ -111,6 +119,7 @@ async function lookupWithSignal(hostname: string, signal?: AbortSignal): Promise
 
 export async function isSafeHost(url: URL, signal?: AbortSignal) {
   signal?.throwIfAborted();
+  if (isExemptUpstream(url)) return true;
   const hostname = bareHostname(url);
   if (isIP(hostname)) return !isBlockedIP(hostname);
   if (hostname === "localhost" || hostname.endsWith(".localhost")) return false;
@@ -125,16 +134,21 @@ export async function isSafeHost(url: URL, signal?: AbortSignal) {
 }
 
 // Validate socket addresses too; DNS rebinding can bypass a pre-flight check.
+// The connection cap keeps a CDN burst from growing sockets without bound.
 const dispatcher = new Agent({
+  connections: 128,
   connect: {
     lookup(hostname, options, callback) {
       void (async () => {
         try {
+          const exempt = TEST_UPSTREAM !== "" && `${hostname}:${(options as { port?: number }).port ?? 80}` === TEST_UPSTREAM;
           const addresses = await cachedLookup(hostname);
-          const safe = addresses.filter(
-            (addr) =>
-              !isBlockedIP(addr.address) && (!options.family || options.family === addr.family),
-          );
+          const safe = exempt
+            ? addresses
+            : addresses.filter(
+                (addr) =>
+                  !isBlockedIP(addr.address) && (!options.family || options.family === addr.family),
+              );
           if (safe.length === 0) throw new Error("Blocked address.");
           if (options.all) callback(null, safe);
           else callback(null, safe[0].address as never, safe[0].family);
