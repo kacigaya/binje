@@ -1,5 +1,16 @@
 # syntax=docker/dockerfile:1
 
+FROM rust:1-alpine AS native
+WORKDIR /app
+# Cached dependency layer: rebuilds only when the manifest or lock changes.
+COPY native/decryptor/Cargo.toml native/decryptor/Cargo.lock ./native/decryptor/
+RUN cd native/decryptor && mkdir src && echo "pub fn placeholder() {}" > src/lib.rs && cargo build --release >/dev/null 2>&1 || true
+COPY native/decryptor ./native/decryptor
+RUN cd native/decryptor && cargo build --release && \
+    triple="$(rustc -vV | sed -n 's/^host: //p')" && \
+    mkdir -p /app/artifacts && \
+    cp target/release/libbinje_native_decryptor.so "/app/artifacts/decryptor.${triple}.node"
+
 FROM oven/bun:1.4.0-slim AS deps
 WORKDIR /app
 # Frozen installs need the mobile workspace manifest, even for web-only builds.
@@ -31,6 +42,8 @@ RUN apk add --no-cache ffmpeg && addgroup -g 1001 -S nodejs && adduser -S nextjs
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+# The native decryptor addon: compiled for this image's architecture, loaded at runtime from the working directory.
+COPY --from=native /app/artifacts ./native/decryptor/artifacts
 USER nextjs
 EXPOSE 3000
 CMD ["node", "server.js"]

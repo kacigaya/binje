@@ -1,4 +1,5 @@
 import { Worker } from "node:worker_threads";
+import * as nativeDecryptor from "../native/decryptor/index.js";
 import { fetchPublic } from "@/lib/safe-fetch";
 import {
   fetchJson,
@@ -22,7 +23,28 @@ const cache = createTtlCache<ResolvedStream>(10 * 60 * 1000);
 // generate.php answers 429 when asked often; its tokens last about four hours.
 const hostTokens = createTtlCache<string>(60 * 60 * 1000, 50);
 // The decryptor rotates every few minutes and is shared by every title.
-const decryptors = createTtlCache<WebAssembly.Module>(10 * 60 * 1000, 4);
+// A native handle is a compiled module id inside the shared native addon.
+type NativeDecryptor = { readonly native: number };
+type Decryptor = WebAssembly.Module | NativeDecryptor;
+const decryptors = createTtlCache<Decryptor>(10 * 60 * 1000, 4);
+
+function envNumber(name: string, fallback: number) {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+let nativeConfigured = false;
+function configureNativeDecryptor() {
+  if (nativeConfigured) return;
+  nativeDecryptor.configure({
+    threads: envNumber("BINJE_DECRYPTOR_THREADS", 4),
+    queue: envNumber("BINJE_DECRYPTOR_QUEUE", 100),
+    deadlineMs: envNumber("BINJE_DECRYPTOR_DEADLINE_MS", 2000),
+    memoryMiB: 16,
+    modules: 4,
+  });
+  nativeConfigured = true;
+}
 
 // Pages embed their config as `window.NAME = {...};` on one line, ending
 // the line or its inline <script>.
@@ -98,11 +120,43 @@ export function capWasmMemory(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
         throw new Error("Unexpected Vidru decryptor.");
       }
       const section = [1, 1, ...leb(minimum), ...leb(Math.min(maximum, MAX_MEMORY_PAGES))];
-      return new Uint8Array([...bytes.subarray(0, position), 5, ...leb(section.length), ...section, ...bytes.subarray(end)]);
+      const sizeBytes = leb(section.length);
+      const patched = new Uint8Array(position + 1 + sizeBytes.length + section.length + (bytes.length - end));
+      patched.set(bytes.subarray(0, position));
+      let offset = position;
+      patched[offset++] = 5;
+      for (const byte of sizeBytes) patched[offset++] = byte;
+      for (const byte of section) patched[offset++] = byte;
+      patched.set(bytes.subarray(end), offset);
+      return patched;
     }
     position = end;
   }
   return new Uint8Array(bytes);
+}
+
+// Reads at most maxBytes, rejecting instead of buffering a larger body, so a
+// chunked response cannot exhaust memory before the size check runs.
+async function readBounded(response: Response, maxBytes: number): Promise<Uint8Array> {
+  const reader = response.body?.getReader();
+  if (!reader) return new Uint8Array(0);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (total <= maxBytes) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.byteLength;
+  }
+  await reader.cancel();
+  if (total > maxBytes) throw new Error("Vidru decryptor unavailable.");
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
 }
 
 function decryptor(wasmUrl: string, window: string) {
@@ -112,11 +166,31 @@ function decryptor(wasmUrl: string, window: string) {
       await response.body?.cancel();
       throw new Error("Vidru decryptor unavailable.");
     }
-    const bytes = await response.arrayBuffer();
-    if (bytes.byteLength > MAX_WASM_BYTES) throw new Error("Vidru decryptor unavailable.");
-    const decryptModule = await WebAssembly.compile(capWasmMemory(new Uint8Array(bytes)));
+    let bytes: Uint8Array;
+    try {
+      bytes = await readBounded(response, MAX_WASM_BYTES);
+    } catch {
+      throw new Error("Vidru decryptor unavailable.");
+    }
+    if (bytes.byteLength > MAX_WASM_BYTES || bytes.byteLength === 0) throw new Error("Vidru decryptor unavailable.");
+    const capped = capWasmMemory(bytes);
+    // The native addon compiles once per module and shares the result; the worker
+    // path compiles per cache entry instead. Both reject modules with imports.
+    if (nativeDecryptor.available) {
+      try {
+        configureNativeDecryptor();
+        return { native: await nativeDecryptor.compileModule(Buffer.from(capped)) } as Decryptor;
+      } catch {
+        // Fall back to the worker path for this rotation.
+      }
+    }
+    const decryptModule = await WebAssembly.compile(capped);
     // No imports means the module can only compute: no host access at all.
-    if (WebAssembly.Module.imports(decryptModule).length > 0) throw new Error("Unexpected Vidru decryptor.");
+    const exports = WebAssembly.Module.exports(decryptModule);
+    const has = (name: string, kind: string) => exports.some((entry) => entry.name === name && entry.kind === kind);
+    if (WebAssembly.Module.imports(decryptModule).length > 0 || !has("alloc", "function") || !has("decrypt", "function") || !has("memory", "memory")) {
+      throw new Error("Unexpected Vidru decryptor.");
+    }
     return decryptModule;
   });
 }
@@ -141,29 +215,43 @@ if (!Number.isInteger(length) || length < 0 || length > input.length - nonceByte
 parentPort.postMessage(new TextDecoder().decode(new Uint8Array(memory.buffer, pointer + nonceBytes, length)));
 `;
 
-export function decryptStreamUrls(decryptModule: WebAssembly.Module, encrypted: string): Promise<string[]> {
-  const input = new Uint8Array(Buffer.from(encrypted, "base64"));
+// The encrypted list is upstream-controlled text; decode only bounded input.
+const MAX_ENCRYPTED_CHARS = 4 * 1024 * 1024;
+
+export function decryptStreamUrls(decryptor: Decryptor, encrypted: string): Promise<string[]> {
+  if (encrypted.length > MAX_ENCRYPTED_CHARS) {
+    return Promise.reject(new Error("Vidru stream list is too large."));
+  }
+  const input = Buffer.from(encrypted, "base64");
+  if (!(decryptor instanceof WebAssembly.Module)) {
+    return nativeDecryptor
+      .decrypt(decryptor.native, input, NONCE_BYTES)
+      .then((plain) => plain.toString("utf8").split("\n").flatMap((url) => httpUrl(url.trim()) ?? []));
+  }
   return new Promise((resolve, reject) => {
-    const worker = new Worker(DECRYPT_WORKER, { eval: true, workerData: { decryptModule, input, nonceBytes: NONCE_BYTES } });
+    const worker = new Worker(DECRYPT_WORKER, { eval: true, workerData: { decryptModule: decryptor, input, nonceBytes: NONCE_BYTES } });
+    let settled = false;
     const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
       reject(new Error("Vidru decryptor timed out."));
       void worker.terminate();
     }, DECRYPT_TIMEOUT_MS);
-    const finish = () => {
+    const settle = (action: () => void) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       void worker.terminate();
+      action();
     };
     worker.once("message", (plain: string) => {
-      finish();
-      resolve(plain.split("\n").flatMap((url) => httpUrl(url.trim()) ?? []));
+      settle(() => resolve(plain.split("\n").flatMap((url) => httpUrl(url.trim()) ?? [])));
     });
     worker.once("error", (error) => {
-      finish();
-      reject(error);
+      settle(() => reject(error));
     });
     worker.once("exit", () => {
-      finish();
-      reject(new Error("Vidru decryptor stopped."));
+      settle(() => reject(new Error("Vidru decryptor stopped.")));
     });
   });
 }
