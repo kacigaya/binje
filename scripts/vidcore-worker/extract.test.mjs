@@ -32,6 +32,12 @@ describe("playerVariants", () => {
     test("returns an empty map when the module has no artifact switch", () => {
         expect(playerVariants('t.d(r,{default:()=>s});let o={};"en":"x"').size).toBe(0);
     });
+
+    test("scans long identifier runs in linear time", () => {
+        const started = performance.now();
+        expect(playerVariants(`let b="${"A".repeat(200_000)}";${"x".repeat(200_000)};`).size).toBe(0);
+        expect(performance.now() - started).toBeLessThan(1000);
+    });
 });
 
 const PLAYER_CHUNK = '"use strict";let p=Object.create(null);function H(e){if(!e||"object"!=typeof e)return;let t=Object.keys(e);for(let r=0;r<t.length;r++)p[t[r]]=e[t[r]]}function w(e){return D[e]}let D=Object.create(null);';

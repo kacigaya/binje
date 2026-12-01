@@ -71,7 +71,7 @@ function parsePage(html) {
 }
 export function playerVariants(src) {
     const out = new Map();
-    for (const m of src.matchAll(/(?:"([^"]+)"|([\w$-]+)):\w+\(\)\(\(\)=>Promise\.all\(\[([^\]]*)\]\)\.then\(\w+\.bind\(\w+,(\d+)\)/g)) {
+    for (const m of src.matchAll(/(?:"([^"]{1,64})"|(?<![\w$-])([\w$-]{1,64})):\w+\(\)\(\(\)=>Promise\.all\(\[([^\]]*)\]\)\.then\(\w+\.bind\(\w+,(\d+)\)/g)) {
         out.set(m[1] ?? m[2], { chunks: [...m[3].matchAll(/\.e\((\d+)\)/g)].map((c) => Number(c[1])), mod: Number(m[4]) });
     }
     return out;
