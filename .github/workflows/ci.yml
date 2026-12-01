@@ -32,6 +32,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: cargo build --release --manifest-path native/decryptor/Cargo.toml
       - run: mkdir -p native/decryptor/artifacts && cp native/decryptor/target/release/libbinje_native_decryptor.so native/decryptor/artifacts/decryptor.x86_64-unknown-linux-gnu.node
+      - run: npm ci --ignore-scripts --prefix scripts/vidcore-worker
       - run: bun run lint
       - run: bun run test
       - run: bun run test:dependencies
