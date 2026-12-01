@@ -58,6 +58,7 @@ mod native_engine {
     pub fn new_runtime(deadline_ms: u64, _limits: &ExecLimits) -> Result<Runtime, String> {
         let mut config = wasmtime::Config::new();
         config.epoch_interruption(true);
+        config.wasm_multi_memory(false);
         let engine = Engine::new(&config).map_err(|e| e.to_string())?;
         let ticker_engine = engine.clone();
         let tick_ms = EPOCH_TICK_MS.clamp(1, deadline_ms);
@@ -128,7 +129,7 @@ mod native_engine {
 mod native_engine {
     use super::{ExecLimits, MAX_OUTPUT_BYTES};
     use std::sync::Arc;
-    use wasmi::{Engine, Linker, Module, Store};
+    use wasmi::{Engine, Linker, Module, Store, StoreLimitsBuilder};
 
     pub const NAME: &str = "wasmi";
 
@@ -155,7 +156,13 @@ mod native_engine {
     }
 
     pub fn execute(compiled: &Compiled, input: &[u8], nonce_bytes: usize, limits: &ExecLimits) -> Result<Vec<u8>, String> {
-        let mut store = Store::new(&compiled.module.engine(), ());
+        let limiter = StoreLimitsBuilder::new()
+            .memory_size((limits.memory_mib * 1024 * 1024) as usize)
+            .memories(1)
+            .tables(1)
+            .build();
+        let mut store = Store::new(&compiled.module.engine(), limiter);
+        store.limiter(|limits| limits);
         store.set_fuel(limits.fuel).map_err(|_| "Fuel could not be set.")?;
         let linker = Linker::new(&compiled.module.engine());
         let instance = linker
@@ -221,6 +228,7 @@ struct PendingRun {
 struct State {
     semaphore: Arc<Semaphore>,
     queue_slots: Arc<Semaphore>,
+    compile_slots: Arc<Semaphore>,
     runtime: engine_impl::Runtime,
     modules: Mutex<ModuleCache>,
     inflight: Mutex<HashMap<u64, PendingRun>>,
@@ -283,6 +291,7 @@ pub fn configure(options: Option<DecryptorOptions>) -> Result<()> {
     let state = State {
         semaphore: Arc::new(Semaphore::new(threads)),
         queue_slots: Arc::new(Semaphore::new(queue)),
+        compile_slots: Arc::new(Semaphore::new(2)),
         runtime,
         modules: Mutex::new(ModuleCache {
             entries: HashMap::new(),
@@ -338,10 +347,15 @@ pub async fn compile_module(wasm: Buffer) -> Result<u32> {
         return Ok(id);
     }
     let engine = state.runtime.engine.clone();
+    let permit = Arc::clone(&state.compile_slots)
+        .acquire_owned()
+        .await
+        .map_err(|_| napi_error("Compilation task failed.".into()))?;
     let compiled = tokio::task::spawn_blocking(move || engine_impl::compile(&engine, &bytes))
         .await
         .map_err(|_| napi_error("Compilation task failed.".into()))?
         .map_err(napi_error)?;
+    drop(permit);
     let inserted = {
         let mut cache = lock(&state.modules);
         let id = cache.hashes.get(&hash).copied().unwrap_or_else(|| {
@@ -378,7 +392,8 @@ pub async fn decrypt(module_id: u32, input: Buffer, nonce_bytes: u32) -> Result<
 
     enum Role {
         Runner,
-        Waiter(oneshot::Receiver<RunResult>),
+        Waiter((tokio::sync::OwnedSemaphorePermit, oneshot::Receiver<RunResult>)),
+        Rejected,
     }
     let role = {
         let mut inflight = lock(&state.inflight);
@@ -388,18 +403,40 @@ pub async fn decrypt(module_id: u32, input: Buffer, nonce_bytes: u32) -> Result<
                 Role::Runner
             }
             std::collections::hash_map::Entry::Occupied(mut occupied) => {
-                let (sender, receiver) = oneshot::channel();
-                occupied.get_mut().waiters.push(sender);
-                Role::Waiter(receiver)
+                match Arc::clone(&state.queue_slots).try_acquire_owned() {
+                    Ok(slot) => {
+                        let (sender, receiver) = oneshot::channel();
+                        occupied.get_mut().waiters.push(sender);
+                        Role::Waiter((slot, receiver))
+                    }
+                    Err(_) => Role::Rejected,
+                }
             }
         }
     };
 
+    struct InflightGuard {
+        state: &'static State,
+        key: u64,
+    }
+    impl Drop for InflightGuard {
+        fn drop(&mut self) {
+            lock(&self.state.inflight).remove(&self.key);
+        }
+    }
+
     let result = match role {
-        Role::Waiter(receiver) => receiver
-            .await
-            .map_err(|_| napi_error("Decryptor run was dropped.".into()))?,
+        Role::Rejected => {
+            return Err(napi_error("Decrypt queue is full.".into()));
+        }
+        Role::Waiter((_slot, receiver)) => {
+            drop(input);
+            receiver
+                .await
+                .map_err(|_| napi_error("Decryptor run was dropped.".into()))?
+        }
         Role::Runner => {
+            let _guard = InflightGuard { state, key };
             let result = run_execution(state, module_id, input, nonce_bytes).await;
             let mut pending = lock(&state.inflight).remove(&key);
             if let Some(pending) = pending.as_mut() {

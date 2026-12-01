@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1
 
 FROM rust:1-alpine AS native
+# A musl cdylib must not link crt-static or node:22-alpine cannot load it.
+ENV RUSTFLAGS="-C target-feature=-crt-static"
 WORKDIR /app
 # Cached dependency layer: rebuilds only when the manifest or lock changes.
 COPY native/decryptor/Cargo.toml native/decryptor/Cargo.lock ./native/decryptor/

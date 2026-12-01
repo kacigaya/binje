@@ -198,6 +198,9 @@ function decryptor(wasmUrl: string, window: string) {
 // The module is untrusted code. It runs in a worker that is stopped when it overruns, so a
 // looping module cannot hold the server.
 const DECRYPT_TIMEOUT_MS = 2000;
+// The native queue can hold a request past its deadline; a decrypt still
+// waiting after twice the deadline has already failed its resolve budget.
+const NATIVE_DECRYPT_TIMEOUT_MS = 4000;
 const DECRYPT_WORKER = `
 const { parentPort, workerData } = process.getBuiltinModule("node:worker_threads");
 const { decryptModule, input, nonceBytes } = workerData;
@@ -224,9 +227,18 @@ export function decryptStreamUrls(decryptor: Decryptor, encrypted: string): Prom
   }
   const input = Buffer.from(encrypted, "base64");
   if (!(decryptor instanceof WebAssembly.Module)) {
-    return nativeDecryptor
-      .decrypt(decryptor.native, input, NONCE_BYTES)
-      .then((plain) => plain.toString("utf8").split("\n").flatMap((url) => httpUrl(url.trim()) ?? []));
+    return (async () => {
+      let timer: ReturnType<typeof setTimeout>;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Vidru decryptor timed out.")), NATIVE_DECRYPT_TIMEOUT_MS);
+      });
+      try {
+        const plain = await Promise.race([nativeDecryptor.decrypt(decryptor.native, input, NONCE_BYTES), timeout]);
+        return plain.toString("utf8").split("\n").flatMap((url) => httpUrl(url.trim()) ?? []);
+      } finally {
+        clearTimeout(timer!);
+      }
+    })();
   }
   return new Promise((resolve, reject) => {
     const worker = new Worker(DECRYPT_WORKER, { eval: true, workerData: { decryptModule: decryptor, input, nonceBytes: NONCE_BYTES } });
