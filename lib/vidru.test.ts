@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import * as nativeDecryptor from "../native/decryptor/index.js";
 import {
   capWasmMemory,
   decryptStreamUrls,
@@ -23,6 +24,13 @@ const IDENTITY_DECRYPTOR = new Uint8Array([
   0x04, 0x00, 0x41, 0x00, 0x0b,
   0x07, 0x00, 0x20, 0x01, 0x41, 0x0c, 0x6b, 0x0b,
 ]);
+
+// The addon is optional locally but CI builds it, so a missing artifact there is a failure.
+function skipNativeAddon(): boolean {
+  if (nativeDecryptor.available) return false;
+  if (process.env.CI) throw new Error("Native decryptor addon is missing.");
+  return true;
+}
 
 describe("pageConfig", () => {
   test("reads an inline config line", () => {
@@ -86,6 +94,74 @@ describe("decryptStreamUrls", () => {
     ]);
     const input = Buffer.alloc(20).toString("base64");
     await expect(decryptStreamUrls(new WebAssembly.Module(looping), input)).rejects.toThrow("timed out");
+  });
+
+  test("decrypts through the native addon when it is available", async () => {
+    if (skipNativeAddon()) return;
+    nativeDecryptor.configure({ threads: 4, queue: 100, deadlineMs: 100, memoryMiB: 16, modules: 4 });
+    const id = await nativeDecryptor.compileModule(Buffer.from(capWasmMemory(IDENTITY_DECRYPTOR)));
+    const plain = "https://a.test/1/master.m3u8\njavascript:alert(1)\nhttps://b.test/2/master.m3u8\n";
+    const input = Buffer.concat([Buffer.alloc(12), Buffer.from(plain)]).toString("base64");
+    expect(await decryptStreamUrls({ native: id }, input)).toEqual([
+      "https://a.test/1/master.m3u8",
+      "https://b.test/2/master.m3u8",
+    ]);
+  });
+
+  test("stops a native decryptor that never returns", async () => {
+    if (skipNativeAddon()) return;
+    nativeDecryptor.configure({ threads: 4, queue: 100, deadlineMs: 100, memoryMiB: 16, modules: 4 });
+    const looping = new Uint8Array([
+      ...IDENTITY_DECRYPTOR.subarray(0, IDENTITY_DECRYPTOR.length - 16),
+      0x0a, 0x0f, 0x02,
+      0x04, 0x00, 0x41, 0x00, 0x0b,
+      0x08, 0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x00, 0x0b,
+    ]);
+    const id = await nativeDecryptor.compileModule(Buffer.from(capWasmMemory(looping)));
+    await expect(decryptStreamUrls({ native: id }, Buffer.alloc(20).toString("base64"))).rejects.toThrow();
+  });
+
+  test("reports an evicted native module id so the caller can drop its handle", async () => {
+    if (skipNativeAddon()) return;
+    nativeDecryptor.configure({ threads: 4, queue: 100, deadlineMs: 100, memoryMiB: 16, modules: 4 });
+    const variant = (name: string) =>
+      Buffer.concat([IDENTITY_DECRYPTOR, Buffer.from([0x00, 0x02, 0x01, name.charCodeAt(0)])]);
+    const ids: number[] = [];
+    for (const name of ["a", "b", "c", "d", "e"]) {
+      ids.push(await nativeDecryptor.compileModule(Buffer.from(capWasmMemory(variant(name)))));
+    }
+    const input = Buffer.concat([Buffer.alloc(12), Buffer.from("https://a.test/1/master.m3u8\n")]).toString("base64");
+    await expect(decryptStreamUrls({ native: ids[0] }, input)).rejects.toThrow("Unknown WebAssembly module.");
+    expect(await decryptStreamUrls({ native: ids[4] }, input)).toEqual(["https://a.test/1/master.m3u8"]);
+  });
+
+  test("rejects a module with several memories", async () => {
+    if (skipNativeAddon()) return;
+    nativeDecryptor.configure({ threads: 4, queue: 100, deadlineMs: 100, memoryMiB: 16, modules: 4 });
+    const multiMemory = new Uint8Array([
+      ...IDENTITY_DECRYPTOR.subarray(0, 22),
+      0x05, 0x05, 0x02, 0x00, 0x01, 0x00, 0x01,
+      ...IDENTITY_DECRYPTOR.subarray(27),
+    ]);
+    await expect(nativeDecryptor.compileModule(Buffer.from(multiMemory))).rejects.toThrow();
+  });
+
+  test("rejects work beyond the bounded queue", async () => {
+    if (skipNativeAddon()) return;
+    nativeDecryptor.configure({ threads: 4, queue: 100, deadlineMs: 100, memoryMiB: 16, modules: 4 });
+    const looping = new Uint8Array([
+      ...IDENTITY_DECRYPTOR.subarray(0, IDENTITY_DECRYPTOR.length - 16),
+      0x0a, 0x0f, 0x02,
+      0x04, 0x00, 0x41, 0x00, 0x0b,
+      0x08, 0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x00, 0x0b,
+    ]);
+    const id = await nativeDecryptor.compileModule(Buffer.from(capWasmMemory(looping)));
+    const calls = Array.from({ length: 105 }, (_, index) =>
+      decryptStreamUrls({ native: id }, Buffer.concat([Buffer.alloc(12), Buffer.alloc(index + 1)]).toString("base64"))
+        .then(() => "ok", (error: unknown) => String((error as Error)?.message ?? error)),
+    );
+    const outcomes = await Promise.all(calls);
+    expect(outcomes.filter((outcome) => outcome.includes("Decrypt queue is full.")).length).toBeGreaterThan(0);
   });
 });
 

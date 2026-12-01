@@ -47,3 +47,8 @@ AGENTS.md
 CLAUDE.md
 alternatives.md
 raport.md
+scripts/perf/fixture-decryptor/target/
+scripts/perf/generated/
+scripts/perf/results/
+native/decryptor/target/
+native/decryptor/artifacts/

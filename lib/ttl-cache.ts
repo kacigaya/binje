@@ -5,6 +5,7 @@ type Entry<T> = { value: Promise<T>; expiresAt: number };
 type TtlCache<T> = {
   get(key: string, load: () => Promise<T>): Promise<T>;
   clear(): void;
+  delete(key: string): void;
 };
 
 export function createTtlCache<T>(ttlMs: number, maxEntries = 500): TtlCache<T> {
@@ -36,6 +37,9 @@ export function createTtlCache<T>(ttlMs: number, maxEntries = 500): TtlCache<T> 
     },
     clear() {
       entries.clear();
+    },
+    delete(key: string) {
+      entries.delete(key);
     },
   };
 }
