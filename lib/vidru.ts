@@ -19,7 +19,7 @@ import { createTtlCache } from "@/lib/ttl-cache";
 const EMBED = "https://ythd.org";
 const MAX_WASM_BYTES = 1024 * 1024;
 const NONCE_BYTES = 12;
-const cache = createTtlCache<ResolvedStream>(10 * 60 * 1000);
+const cache = createTtlCache<ResolvedStream>(10 * 60 * 1000, 500, 30_000);
 // generate.php answers 429 when asked often; its tokens last about four hours.
 const hostTokens = createTtlCache<string>(60 * 60 * 1000, 50);
 // The decryptor rotates every few minutes and is shared by every title.

@@ -16,8 +16,12 @@ const LIMITS: [prefix: string, max: number][] = [
 const DEFAULT_LIMIT = 60;
 
 const MAX_BUCKETS = 10_000;
+// A full map sweep per new client would hand an IP flood an O(n) scan on the
+// event loop for every request; throttle it to one sweep per second.
+const SWEEP_INTERVAL_MS = 1_000;
 
 const hits = new Map<string, { count: number; resetAt: number }>();
+let sweptAt = 0;
 
 export function bucketFor(pathname: string): [string, number] {
   return LIMITS.find(([prefix]) => pathname.startsWith(prefix)) ?? ["/api", DEFAULT_LIMIT];
@@ -46,7 +50,10 @@ export function isRateLimited(ip: string, pathname: string): boolean {
   if (!entry || now > entry.resetAt) {
     // Sweep expired windows and cap the map so a flood of IPs cannot grow memory.
     // Per-instance: multiple servers each enforce their own window.
-    for (const [k, v] of hits) if (now > v.resetAt) hits.delete(k);
+    if (now - sweptAt > SWEEP_INTERVAL_MS) {
+      sweptAt = now;
+      for (const [k, v] of hits) if (now > v.resetAt) hits.delete(k);
+    }
     while (hits.size >= MAX_BUCKETS) {
       const oldest = hits.keys().next();
       if (oldest.done) break;

@@ -2,7 +2,7 @@ import { httpUrl, isRecord, probeManifest, resolveKey, type ResolveParams, type 
 import { createTtlCache } from "@/lib/ttl-cache";
 
 const REFERER = "https://vidcore.io/";
-const cache = createTtlCache<ResolvedStream>(5 * 60 * 1000);
+const cache = createTtlCache<ResolvedStream>(5 * 60 * 1000, 500, 30_000);
 
 async function probeCandidate(body: unknown, signal: AbortSignal): Promise<ResolvedStream | undefined> {
   const url = isRecord(body) ? httpUrl(body.url) : undefined;

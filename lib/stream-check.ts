@@ -142,22 +142,28 @@ export async function probeManifest(
   } catch { /* Unreachable manifests and segments are unplayable. */ }
 }
 
-export async function isPlayableManifest(url: string, referer?: string) {
-  return (await probeManifest(url, referer)) !== undefined;
+export async function isPlayableManifest(url: string, referer?: string, signal?: AbortSignal) {
+  return (await probeManifest(url, referer, signal)) !== undefined;
 }
 
 export type StreamCandidate = { url: string; referer?: string };
 
-// Probe concurrently; preserve provider preference order.
+// Probe concurrently; preserve provider preference order. Losing probes are
+// aborted once an earlier candidate wins, so one resolve stops the rest of its
+// upstream work.
 export function firstPlayable(candidates: StreamCandidate[]): Promise<StreamCandidate> {
-  return firstInOrder(
+  const probe = new AbortController();
+  const winner = firstInOrder(
     candidates.map(async (candidate) => {
-      if (!(await isPlayableManifest(candidate.url, candidate.referer))) {
+      if (!(await isPlayableManifest(candidate.url, candidate.referer, probe.signal))) {
         throw new Error("Unplayable stream.");
       }
       return candidate;
     }),
   );
+  const stopLosers = () => probe.abort();
+  void winner.then(stopLosers, stopLosers);
+  return winner;
 }
 
 // Probe concurrently, but honor order: a result wins only after all earlier tasks fail.

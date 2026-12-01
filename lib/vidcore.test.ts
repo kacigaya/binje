@@ -84,13 +84,13 @@ test("probes streamed candidates in order and cancels after the first playable o
   expect(cancel).toHaveBeenCalledTimes(1);
 });
 
-test("rejects service errors and evicts failed resolves", async () => {
+test("rejects service errors and fails fast within the failure window", async () => {
   configure();
   const fetcher = mock(async () => new Response("failed", { status: 502 }));
   globalThis.fetch = fetcher as unknown as typeof fetch;
   await expect(resolveVidcoreStream(params("4"))).rejects.toThrow("resolver failed");
   await expect(resolveVidcoreStream(params("4"))).rejects.toThrow("resolver failed");
-  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
 test("rejects malformed media URLs", async () => {
