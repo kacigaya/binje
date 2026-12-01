@@ -31,7 +31,7 @@ jobs:
           node-version: 24
       - run: bun install --frozen-lockfile
       - run: cargo build --release --manifest-path native/decryptor/Cargo.toml
-      - run: cp native/decryptor/target/release/libbinje_native_decryptor.so native/decryptor/artifacts/decryptor.x86_64-unknown-linux-gnu.node
+      - run: mkdir -p native/decryptor/artifacts && cp native/decryptor/target/release/libbinje_native_decryptor.so native/decryptor/artifacts/decryptor.x86_64-unknown-linux-gnu.node
       - run: bun run lint
       - run: bun run test
       - run: bun run test:dependencies
