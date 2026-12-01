@@ -46,15 +46,17 @@ input.on("line", async (line) => {
   if (message.kind !== "resolve" || run) return;
 
   run = new AbortController();
+  let failed = false;
   try {
     for await (const candidate of candidates(message.type, message.id, message.season, message.episode, run.signal)) {
       if (run.signal.aborted) break;
       emit({ kind: "candidate", ...candidate });
     }
   } catch {
+    failed = true;
   } finally {
     run.abort();
     run = undefined;
-    emit({ kind: "done" });
+    emit({ kind: "done", failed });
   }
 });

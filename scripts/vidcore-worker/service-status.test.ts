@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-const PORT = 3141;
+const PORT = Number(process.env.BINJE_TEST_VIDCORE_PORT || 3141);
 const TOKEN = "test-token-0123456789abcdef-0123456789";
 const WORKER_DIR = join(import.meta.dir, ".test-fixture");
 const BUILD_DIR = join(import.meta.dir, ".test-build");
@@ -34,9 +34,15 @@ input.on("line", (line) => {
   } else if (message.id === "4") {
     hang = true;
     return;
-  } else if (message.id === "7") {
-    for (let i = 0; i < 50; i++) emit({ kind: "fetch", id: i + 1, url: "https://vidcore.io/x", method: "GET" });
+  } else if (message.id === "6") {
+    emit({ kind: "done" });
     return;
+  } else if (message.id === "9") {
+    emit({ kind: "done", failed: true });
+    return;
+  } else if (message.id === "7" || message.id === "8") {
+    const count = message.id === "7" ? 49 : 48;
+    for (let i = 0; i < count; i++) emit({ kind: "fetch", id: i + 1, url: "https://example.invalid/x", method: "GET" });
   } else if (message.id === "5" && seen) {
     emit({ kind: "candidate", url: "https://warm.test/warm/master.m3u8" });
   } else {
@@ -131,9 +137,23 @@ describe.skipIf(!runnable)("resolver service failure statuses", () => {
     expect(warm.body).toContain("warm");
   });
 
-  test("stops the job at the call cap and keeps the worker warm", async () => {
+  test("answers a clean empty 200 when a healthy worker finds no sources", async () => {
+    const response = await request("6");
+    expect(response.status).toBe(200);
+    expect(response.body).toBe("");
+  });
+
+  test("answers 502 when the worker reports a failed extraction", async () => {
+    const response = await request("9");
+    expect(response.status).toBe(502);
+    expect(response.body).toBe("");
+  });
+
+  test("stops the job at the 49th relay call and keeps the worker warm", async () => {
     const capped = await request("7");
     expect(capped.status).toBe(502);
+    const within = await request("8");
+    expect(within.status).toBe(200);
     const warm = await request("5");
     expect(warm.status).toBe(200);
     expect(warm.body).toContain("warm");

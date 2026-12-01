@@ -124,7 +124,7 @@ class Slot {
     const job = this.job;
     if (this.child !== child || !job) return;
     if (message.kind === "done") {
-      this.finish();
+      this.finish(message.failed === true ? 502 : undefined);
     } else if (!job.abort.signal.aborted && message.kind === "candidate") {
       if (++job.candidates > 8) {
         this.cancel(job);
