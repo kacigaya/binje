@@ -7,13 +7,17 @@ import { fetchPublic } from "../../lib/safe-fetch";
 import { createResolveQueue } from "./resolve-queue";
 import { retryAt } from "./retry-after";
 
-const WORKER_DIR = fileURLToPath(new URL("../scripts/vidcore-worker/", import.meta.url));
+const WORKER_DIR = process.env.VIDCORE_WORKER_DIR || fileURLToPath(new URL("../scripts/vidcore-worker/", import.meta.url));
 const MAX_REPLY = 4 * 1024 * 1024;
 const MAX_LINE = 64 * 1024;
-const EXTRACT_TIMEOUT = 10_000;
+function envMs(name: string, fallback: number): number {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value >= 100 ? value : fallback;
+}
+const EXTRACT_TIMEOUT = envMs("VIDCORE_EXTRACT_TIMEOUT_MS", 10_000);
 const SLOT_WAIT_TIMEOUT = 6_000;
 const REQUEST_TIMEOUT = 12_000;
-const WORKER_IDLE_TIMEOUT = 5 * 60_000;
+const WORKER_IDLE_TIMEOUT = 30 * 60_000;
 const ALLOWED_HEADERS = ["user-agent", "referer", "origin", "accept", "content-type"];
 let pausedUntil = 0;
 
@@ -21,7 +25,7 @@ type Message = Record<string, unknown>;
 type Job = {
   abort: AbortController;
   candidate: (value: { url: string; noReferrer: boolean }) => void;
-  finish: () => void;
+  finish: (status: number) => void;
   calls: number;
   candidates: number;
 };
@@ -123,14 +127,20 @@ class Slot {
       this.finish();
     } else if (!job.abort.signal.aborted && message.kind === "candidate") {
       if (++job.candidates > 8) {
-        this.reset(child);
+        this.cancel(job);
         return;
       }
       if (typeof message.url === "string" && message.url.length <= 8192) {
         job.candidate({ url: message.url, noReferrer: message.noReferrer === true });
       }
     } else if (!job.abort.signal.aborted && message.kind === "fetch") {
-      if (++job.calls > 32 || !Number.isSafeInteger(message.id)) {
+      // Cold-start chunk fetches already spend ~15 calls; stopping keeps the
+      // warm worker and its compiled chunks instead of killing the child.
+      if (++job.calls > 48) {
+        this.cancel(job);
+        return;
+      }
+      if (!Number.isSafeInteger(message.id)) {
         this.reset(child);
         return;
       }
@@ -150,12 +160,17 @@ class Slot {
     this.child?.stdin.write(JSON.stringify(message) + "\n");
   }
 
-  finish() {
+  // A job that ends without the worker's own done is a failure: the app must
+  // fall back and record it, never cache it as an empty source list.
+  finish(status?: number) {
     clearTimeout(this.stopTimer);
     const job = this.job;
     this.job = undefined;
-    job?.abort.abort();
-    job?.finish();
+    if (job) {
+      const code = status ?? (job.abort.signal.aborted ? 502 : 200);
+      job.abort.abort();
+      job.finish(code);
+    }
     const child = this.child;
     if (child) this.idleTimer = setTimeout(() => this.reset(child), WORKER_IDLE_TIMEOUT);
   }
@@ -165,7 +180,7 @@ class Slot {
     clearTimeout(this.idleTimer);
     this.child = undefined;
     child.kill("SIGKILL");
-    this.finish();
+    this.finish(502);
   }
 
   cancel(job: Job) {
@@ -241,11 +256,12 @@ const server = createServer(async (request, response) => {
     response.writeHead(502).end();
     return;
   }
-  const finishResponse = () => {
+  const finishResponse = (status: number) => {
     if (connection.signal.aborted) return;
     if (!response.headersSent) {
       if (paused(response)) return;
-      response.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      if (status === 200) response.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      else response.writeHead(status);
     }
     response.end();
   };
@@ -257,16 +273,13 @@ const server = createServer(async (request, response) => {
       if (!response.headersSent) response.writeHead(200, { "Content-Type": "application/x-ndjson" });
       response.write(JSON.stringify(value) + "\n");
     },
-    finish: () => {
+    finish: (status) => {
       clearTimeout(deadline);
       release();
-      finishResponse();
+      finishResponse(status);
     },
   };
-  const deadline = setTimeout(() => {
-    slot.cancel(job);
-    finishResponse();
-  }, Math.min(EXTRACT_TIMEOUT, REQUEST_TIMEOUT - (performance.now() - started)));
+  const deadline = setTimeout(() => slot.cancel(job), Math.min(EXTRACT_TIMEOUT, REQUEST_TIMEOUT - (performance.now() - started)));
   clearTimeout(slot.idleTimer);
   slot.job = job;
   response.on("close", () => slot.cancel(job));
