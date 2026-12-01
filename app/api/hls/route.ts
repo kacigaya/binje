@@ -27,6 +27,12 @@ function streamStallMs(): number {
   const value = Number(process.env.BINJE_STREAM_STALL_MS);
   return Number.isFinite(value) && value >= 100 ? value : STREAM_STALL_MS;
 }
+// A client that stops reading must not hold an upstream connection forever.
+const CONSUMER_IDLE_MS = 30_000;
+function consumerIdleMs(): number {
+  const value = Number(process.env.BINJE_CONSUMER_IDLE_MS);
+  return Number.isFinite(value) && value >= 100 ? value : CONSUMER_IDLE_MS;
+}
 // Feature-length SRT files are a few hundred KB.
 const MAX_SUBTITLE_BYTES = 4 * 1024 * 1024;
 
@@ -127,13 +133,19 @@ type SniffedBody = {
 async function readWithDeadline(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   controller: AbortController,
+  deadlineAt: number,
 ): Promise<ReadableStreamReadResult<Uint8Array>> {
+  const remaining = deadlineAt - Date.now();
+  if (remaining <= 0) {
+    controller.abort();
+    throw new Error("Upstream read timed out.");
+  }
   let timer: ReturnType<typeof setTimeout>;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       controller.abort();
       reject(new Error("Upstream read timed out."));
-    }, fetchTimeoutMs());
+    }, remaining);
   });
   try {
     return (await Promise.race([reader.read(), deadline])) as ReadableStreamReadResult<Uint8Array>;
@@ -143,7 +155,12 @@ async function readWithDeadline(
 }
 
 // Read up to limit bytes while keeping the reader open for the streamed remainder.
-async function readPrefix(response: Response, limit: number, controller: AbortController): Promise<SniffedBody | null> {
+async function readPrefix(
+  response: Response,
+  limit: number,
+  controller: AbortController,
+  deadlineAt: number,
+): Promise<SniffedBody | null> {
   const body = response.body;
   if (!body) return { bytes: new Uint8Array(), done: true, reader: null };
   const reader = body.getReader();
@@ -151,7 +168,7 @@ async function readPrefix(response: Response, limit: number, controller: AbortCo
   let size = 0;
   try {
     for (;;) {
-      const { done, value } = await readWithDeadline(reader, controller);
+      const { done, value } = await readWithDeadline(reader, controller, deadlineAt);
       if (done) return { bytes: concatenate(chunks, size), done: true, reader };
       chunks.push(value);
       size += value.byteLength;
@@ -168,12 +185,13 @@ async function readRest(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   limit: number,
   controller: AbortController,
+  deadlineAt: number,
 ): Promise<Uint8Array<ArrayBuffer> | null> {
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
     for (;;) {
-      const { done, value } = await readWithDeadline(reader, controller);
+      const { done, value } = await readWithDeadline(reader, controller, deadlineAt);
       if (done) break;
       chunks.push(value);
       size += value.byteLength;
@@ -206,15 +224,26 @@ function replayAndStream(
   reader: ReadableStreamDefaultReader<Uint8Array>,
 ): ReadableStream<Uint8Array> {
   let stallTimer: ReturnType<typeof setTimeout> | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
   const armStallTimer = () => {
     clearTimeout(stallTimer);
     stallTimer = setTimeout(() => controller.abort(), streamStallMs());
   };
+  const armIdleTimer = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => controller.abort(), consumerIdleMs());
+  };
+  const clearTimers = () => {
+    clearTimeout(stallTimer);
+    clearTimeout(idleTimer);
+  };
   return new ReadableStream<Uint8Array>({
     start(stream) {
       stream.enqueue(prefix);
+      armIdleTimer();
     },
     async pull(stream) {
+      clearTimeout(idleTimer);
       armStallTimer();
       try {
         const { done, value } = await reader.read();
@@ -224,13 +253,14 @@ function replayAndStream(
           return;
         }
         stream.enqueue(value);
+        armIdleTimer();
       } catch (error) {
-        clearTimeout(stallTimer);
+        clearTimers();
         stream.error(error);
       }
     },
     cancel() {
-      clearTimeout(stallTimer);
+      clearTimers();
       controller.abort();
       void reader.cancel().catch(() => {});
     },
@@ -370,7 +400,10 @@ export async function GET(request: NextRequest) {
     contentLength <= MAX_SNIFF_BYTES &&
     (expectsPlaylist || !contentType || contentType === "application/octet-stream" || /^(?:text|image)\/|javascript|json/i.test(contentType));
   if (sniff) {
-    const sniffed = await readPrefix(response, SNIFF_PREFIX_BYTES, controller);
+    // One deadline covers the whole sniff, not each read: a body that trickles
+    // one small chunk at a time cannot outlast it either.
+    const deadlineAt = Date.now() + fetchTimeoutMs();
+    const sniffed = await readPrefix(response, SNIFF_PREFIX_BYTES, controller, deadlineAt);
     if (!sniffed) {
       return proxyError("Upstream request failed.", 502, responseHeaders);
     }
@@ -379,7 +412,7 @@ export async function GET(request: NextRequest) {
     if (text.startsWith("#EXTM3U")) {
       let whole = sniffed.bytes;
       if (!sniffed.done) {
-        const rest = sniffed.reader && await readRest(sniffed.reader, MAX_SNIFF_BYTES - sniffed.bytes.byteLength, controller);
+        const rest = sniffed.reader && await readRest(sniffed.reader, MAX_SNIFF_BYTES - sniffed.bytes.byteLength, controller, deadlineAt);
         if (!rest) {
           return proxyError("Upstream request failed.", 502, responseHeaders);
         }
@@ -403,7 +436,7 @@ export async function GET(request: NextRequest) {
     if (sniffed.done || pngContainer) {
       let whole = sniffed.bytes;
       if (!sniffed.done) {
-        const rest = sniffed.reader && await readRest(sniffed.reader, MAX_SNIFF_BYTES - sniffed.bytes.byteLength, controller);
+        const rest = sniffed.reader && await readRest(sniffed.reader, MAX_SNIFF_BYTES - sniffed.bytes.byteLength, controller, deadlineAt);
         if (!rest) {
           return proxyError("Upstream request failed.", 502, responseHeaders);
         }
@@ -441,7 +474,7 @@ export async function GET(request: NextRequest) {
       );
     }
     if (!contentType && /^WEBVTT(?:\s|$)/.test(text)) {
-      const rest = sniffed.reader && await readRest(sniffed.reader, MAX_SNIFF_BYTES - sniffed.bytes.byteLength, controller);
+      const rest = sniffed.reader && await readRest(sniffed.reader, MAX_SNIFF_BYTES - sniffed.bytes.byteLength, controller, deadlineAt);
       if (!rest) {
         return proxyError("Upstream request failed.", 502, responseHeaders);
       }
