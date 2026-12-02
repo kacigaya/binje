@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { locale as getRootLocale } from "next/root-params";
-import { Space_Grotesk, Outfit } from "next/font/google";
 import { Suspense } from "react";
 import "../globals.css";
 import Navbar from "@/components/Navbar";
@@ -13,17 +12,6 @@ import CookiesBanner from "@/components/CookiesBanner";
 import { isLocale, translate } from "@/lib/i18n";
 import { LocaleProvider } from "@/lib/use-locale";
 import { SITE_URL } from "@/lib/site";
-
-// Variable fonts: omitting weights fetches one file covering the whole axis.
-const heading = Space_Grotesk({
-  variable: "--font-heading",
-  subsets: ["latin"],
-});
-
-const body = Outfit({
-  variable: "--font-sans",
-  subsets: ["latin"],
-});
 
 export function generateStaticParams() {
   return [{ locale: "en" }, { locale: "fr" }];
@@ -79,8 +67,9 @@ export default async function RootLayout({
   const locale = isLocale(rootLocale) ? rootLocale : "en";
 
   return (
-    <html lang={locale} className={`${heading.variable} ${body.variable} dark`}>
+    <html lang={locale} className="dark">
       <head>
+        <link rel="preload" href="/fonts/allo/AlloVariable.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
         <link rel="preconnect" href="https://image.tmdb.org" />
         <link rel="dns-prefetch" href="https://image.tmdb.org" />
       </head>
