@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils"
 
 const base =
-  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,translate,scale,opacity] duration-200 ease-ui outline-none select-none hover:duration-140 motion-safe:pointer-fine:hover:-translate-y-px focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 motion-safe:active:not-aria-[haspopup]:translate-y-px motion-safe:active:not-aria-[haspopup]:scale-[.985] active:duration-90 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-bold whitespace-nowrap transition-[color,background-color,border-color,box-shadow,translate,scale,opacity] duration-200 ease-ui outline-none select-none hover:duration-140 motion-safe:pointer-fine:hover:-translate-y-px focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 motion-safe:active:not-aria-[haspopup]:translate-y-px motion-safe:active:not-aria-[haspopup]:scale-[.985] active:duration-90 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
 
 const variants = {
   default: "bg-primary text-primary-foreground [a]:hover:bg-primary/80",
@@ -34,7 +34,7 @@ const sizes = {
     "size-7 rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg",
   "icon-lg": "size-9",
   // Main title actions on the hero and detail pages.
-  xl: "h-12 gap-2 rounded-full px-6 text-base font-semibold sm:px-8 [&_svg:not([class*='size-'])]:size-5",
+  xl: "h-12 gap-2 rounded-full px-6 text-base sm:px-8 [&_svg:not([class*='size-'])]:size-5",
 } as const
 
 type ButtonVariant = keyof typeof variants

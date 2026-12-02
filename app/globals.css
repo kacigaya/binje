@@ -87,9 +87,14 @@
         @apply bg-background text-foreground;
     }
     html {
-        @apply font-sans;
+        @apply font-sans font-bold;
+        font-variation-settings: "ROND" 100;
         /* Match native controls and scrollbars to the dark palette. */
         color-scheme: dark;
+    }
+    button,
+    [role="button"] {
+        @apply font-bold;
     }
     /* Skip double-tap zoom delays and use the app's tap feedback. */
     a,

@@ -75,14 +75,14 @@ export default function CookiesBanner() {
             onClick={dismiss}
             size="sm"
             variant="secondary"
-            className="h-8 px-4 text-xs font-semibold"
+            className="h-8 px-4 text-xs"
           >
             {t("Refuse")}
           </Button>
           <Button
             onClick={accept}
             size="sm"
-            className="h-8 px-4 text-xs font-semibold"
+            className="h-8 px-4 text-xs"
           >
             {t("Accept")}
           </Button>
