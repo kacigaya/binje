@@ -1,6 +1,7 @@
 version: 2
 updates:
   - package-ecosystem: "bun"
+    assignees: ["kacigaya"]
     directory: "/"
     schedule:
       interval: "weekly"
